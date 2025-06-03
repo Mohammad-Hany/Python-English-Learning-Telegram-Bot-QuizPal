@@ -30,7 +30,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     chat_id = update.effective_chat.id
     logger.info(f"Start command received from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
 
-    db_manager.add_or_update_user(user_id=user.id, username=user.username or user.first_name)
+    db_manager.add_or_update_user(user_id=user.id, username=user.username)
 
     welcome_text = (
         "🎉 Welcome to the Quiz Bot! 🎉\n"
@@ -143,7 +143,7 @@ async def level_choice_callback(update: Update, context: ContextTypes.DEFAULT_TY
     chosen_level = query.data.split('_')[1] # Extracts "A1" from "level_A1"
     logger.info(f"User {user.id} ({user.username or 'N/A'}) chose level: {chosen_level}")
 
-    success = db_manager.add_or_update_user(user_id=user.id, username=user.username or user.first_name, level=chosen_level)
+    success = db_manager.add_or_update_user(user_id=user.id, username=user.username, level=chosen_level)
 
     if success:
         # await query.edit_message_text(text=f"Great! Your level is set to {chosen_level}. ✨\nNow, send me your notes, and I'll create a quiz for you!")
