@@ -3,6 +3,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
+    PollAnswerHandler,
     MessageHandler,
     filters,
     ContextTypes,
@@ -10,6 +11,9 @@ from telegram.ext import (
 )
 
 from config import logger, TELEGRAM_TOKEN
+from quiz_manager import QuizManager, handle_poll_answer
+quiz_manager = QuizManager()
+
 
 from utilities import (
     get_quiz_from_ai,
@@ -152,66 +156,66 @@ async def level_choice_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text(text="Sorry, there was an issue saving your level. Please try /start again. 😥")
 
 
-async def quiz_maker_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Process user's notes and send a quiz."""
-    user = update.effective_user
-    chat_id = update.effective_chat.id
-    user_notes = update.message.text
+# async def quiz_maker_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+#     """Process user's notes and send a quiz."""
+#     user = update.effective_user
+#     chat_id = update.effective_chat.id
+#     user_notes = update.message.text
 
-    logger.info(f"Quiz maker triggered by user {user.id} in chat {chat_id} with notes: '{user_notes[:50]}...'")
-    db_manager.add_or_update_user(user.id)
-    await update.message.reply_text("🔍 Got your notes! Generating a fun quiz for you... This might take a moment. 😊")
+#     logger.info(f"Quiz maker triggered by user {user.id} in chat {chat_id} with notes: '{user_notes[:50]}...'")
+#     db_manager.add_or_update_user(user.id)
+#     await update.message.reply_text("🔍 Got your notes! Generating a fun quiz for you... This might take a moment. 😊")
 
-    user_level = db_manager.get_user(user.id)['level']
-    if not user_level:
-        logger.warning(f"User {user.id} tried to generate quiz without setting a level. Prompting to /start.")
-        await update.message.reply_text("Please set your English level first using the /start command. Then send your notes!")
-        return
+#     user_level = db_manager.get_user(user.id)['level']
+#     if not user_level:
+#         logger.warning(f"User {user.id} tried to generate quiz without setting a level. Prompting to /start.")
+#         await update.message.reply_text("Please set your English level first using the /start command. Then send your notes!")
+#         return
 
-    quiz_response = get_quiz_from_ai(user_notes, user_level=user_level)
+#     quiz_response = get_quiz_from_ai(user_notes, user_level=user_level)
 
-    if not quiz_response or not quiz_response.get('quiz'):
-        logger.error(f"Failed to get valid quiz structure from AI for user {user.id}.")
-        error_message = quiz_response.get('notes', {}).get('message', "😓 Oops, something went wrong while creating your quiz. Please try again or send different notes.")
-        await update.message.reply_text(error_message)
-        return
+#     if not quiz_response or not quiz_response.get('quiz'):
+#         logger.error(f"Failed to get valid quiz structure from AI for user {user.id}.")
+#         error_message = quiz_response.get('notes', {}).get('message', "😓 Oops, something went wrong while creating your quiz. Please try again or send different notes.")
+#         await update.message.reply_text(error_message)
+#         return
 
-    logger.info(f"AI response for user {user.id}: {str(quiz_response)[:200]}...")
+#     logger.info(f"AI response for user {user.id}: {str(quiz_response)[:200]}...")
 
-    for item in quiz_response['quiz']:
-        try:
-            await send_poll_to_user_and_channel(
-                context,
-                chat_id,
-                item['question'],
-                item['options'],
-                item['answer_index'],
-                explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟" # Default explanation
-            )
-        except Exception as e:
-            logger.error(f"Error sending poll item for user {user.id}: {e}", exc_info=True)
-            await update.message.reply_text("😓 Oops, there was an issue sending one of the quiz questions. Let's try the rest or you can send new notes.")
-            break # Stop if one poll fails, or continue carefully
+#     for item in quiz_response['quiz']:
+#         try:
+#             await send_poll_to_user_and_channel(
+#                 context,
+#                 chat_id,
+#                 item['question'],
+#                 item['options'],
+#                 item['answer_index'],
+#                 explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟" # Default explanation
+#             )
+#         except Exception as e:
+#             logger.error(f"Error sending poll item for user {user.id}: {e}", exc_info=True)
+#             await update.message.reply_text("😓 Oops, there was an issue sending one of the quiz questions. Let's try the rest or you can send new notes.")
+#             break # Stop if one poll fails, or continue carefully
 
-    # Handle AI notes
-    ai_notes = quiz_response.get('notes', {})
-    if ai_notes:
-        note_text_parts = []
-        if 'message' in ai_notes and ai_notes['message']:
-             note_text_parts.append(ai_notes['message']) 
-        if 'skipped_phrases' in ai_notes and ai_notes['skipped_phrases']:
-            note_text_parts.append(f"⚠️ I skipped some parts that weren't clear: {', '.join(ai_notes['skipped_phrases'])}.")
-        if 'corrections' in ai_notes and ai_notes['corrections']:
-            note_text_parts.append(f"✅ I made these corrections: {', '.join(ai_notes['corrections'])}.")
+#     # Handle AI notes
+#     ai_notes = quiz_response.get('notes', {})
+#     if ai_notes:
+#         note_text_parts = []
+#         if 'message' in ai_notes and ai_notes['message']:
+#              note_text_parts.append(ai_notes['message']) 
+#         if 'skipped_phrases' in ai_notes and ai_notes['skipped_phrases']:
+#             note_text_parts.append(f"⚠️ I skipped some parts that weren't clear: {', '.join(ai_notes['skipped_phrases'])}.")
+#         if 'corrections' in ai_notes and ai_notes['corrections']:
+#             note_text_parts.append(f"✅ I made these corrections: {', '.join(ai_notes['corrections'])}.")
 
-        if note_text_parts:
-            final_note_text = "📝 **A quick note:**\n" + "\n".join(note_text_parts)
-            final_note_text += "\n\nThe world of knowledge is endless! Don't you want to learn more? I'm here and all ears! 👂"
-            await update.message.reply_text(final_note_text, parse_mode='Markdown')
-        elif not quiz_response['quiz']: # No quiz and no specific notes, but AI might have a general message
-             await update.message.reply_text(ai_notes.get('message', "All done for now! 😄"))
-        else: # Quiz sent, no specific notes
-            await update.message.reply_text("🎯 Your quiz is ready! Answer the questions above and let's see how you do! 😄")
+#         if note_text_parts:
+#             final_note_text = "📝 **A quick note:**\n" + "\n".join(note_text_parts)
+#             final_note_text += "\n\nThe world of knowledge is endless! Don't you want to learn more? I'm here and all ears! 👂"
+#             await update.message.reply_text(final_note_text, parse_mode='Markdown')
+#         elif not quiz_response['quiz']: # No quiz and no specific notes, but AI might have a general message
+#              await update.message.reply_text(ai_notes.get('message', "All done for now! 😄"))
+#         else: # Quiz sent, no specific notes
+#             await update.message.reply_text("🎯 Your quiz is ready! Answer the questions above and let's see how you do! 😄")
 
 
 async def daily_quiz_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -275,7 +279,20 @@ def main() -> None:
         application.add_handler(CommandHandler("settings", settings_command))
         application.add_handler(CallbackQueryHandler(level_choice_callback, pattern='level_*')) # Pattern for level callbacks
         application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) # Pattern for level callbacks
-        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_maker_handler))
+        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_manager.handle_quiz_request))
+        application.add_handler(PollAnswerHandler(handle_poll_answer))
+
+        from anki_manager import anki_add_command, anki_answer_callback, send_daily_reviews
+
+        application.add_handler(CommandHandler("anki", anki_add_command))
+        application.add_handler(CallbackQueryHandler(anki_answer_callback, pattern="anki_*"))
+
+        # Run reviews automatically every day at 08:00
+        application.job_queue.run_daily(
+            send_daily_reviews,
+            time=dt_time(hour=9, minute=15, second=0)
+        )
+
 
         application.add_error_handler(error_handler_telegram)
 
@@ -284,7 +301,7 @@ def main() -> None:
         if job_queue: 
             job_queue.run_daily(
                 daily_quiz_job,
-                time=dt_time(hour=7, minute=30, second=00), # Specify timezone if needed: tzinfo=pytz.timezone('Your/Timezone')
+                time=dt_time(hour=7, minute=30, second=00), 
                 name="daily_quiz_puzzle"
             )
             logger.info("Daily quiz job scheduled for 07:30 server time.")

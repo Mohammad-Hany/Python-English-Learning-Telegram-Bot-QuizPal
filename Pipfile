@@ -8,6 +8,7 @@ python-dotenv = "*"
 google-genai = "*"
 apscheduler = "*"
 python-telegram-bot = {extras = ["job-queue"], version = "*"}
+flask = "*"
 
 [dev-packages]
 

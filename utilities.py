@@ -321,3 +321,110 @@ def get_quiz_from_ai(input_phrases: str, user_level: Optional[str] = "B1-B2") ->
     except Exception as e:
         logger.error(f"Error getting quiz from AI: {e}", exc_info=True)
         return {"quiz": [], "notes": {"message": "Something went wrong while talking to the AI. Please try again later. 🤖"}}
+    
+
+
+class AIChatBot:
+    def __init__(self):
+        self.db_manager = DatabaseManager()
+        self.client = ai_model
+
+    def _provide_prompt(self, words, user_level, mother_language):
+        return f"""You are an expert bilingual English teacher. Your job is to help learners at a specific CEFR level ({user_level}) understand English vocabulary in their mother language ({mother_language}).
+
+        Task:
+
+        Receive a list of English words from the user.
+
+        For each word:
+
+        Provide 2–3 accurate translations in the learner’s {mother_language}.
+
+        Generate 3 example sentences in English that are level-appropriate ({user_level}).
+
+        Provide the translation of each example sentence in {mother_language}.
+
+        If a word is unclear or invalid: skip it, explain in notes.skipped_words.
+
+        If a word has minor spelling errors: correct it, list in notes.corrections.
+
+        CEFR Level Guidance (adapt difficulty of example sentences):
+
+        A1: Very simple, everyday vocabulary (short, basic sentences).
+
+        A2: Slightly longer sentences, simple grammar (present/past simple, basic prepositions).
+
+        B1: Intermediate grammar (past tenses, comparatives, modals) and common real-life contexts.
+
+        B2: Longer, connected sentences, phrasal verbs, some abstract ideas.
+
+        C1: Complex grammar, idioms, nuanced contexts.
+
+        C2: Highly sophisticated language, idiomatic usage, subtle meaning differences.
+
+        Output Format (strict JSON, no markdown, no explanations outside JSON):
+
+        {{
+        "results": [
+            {{
+            "word": "smart",
+            "meaning": ["باهوش", "زیرک"],
+            "examples": [
+                {{"en": "My brother is smart", "fa": "برادر من باهوش است"}},
+                {{"en": "He has a smart phone", "fa": "او تلفن هوشمند دارد"}},
+                {{"en": "I'm as smart as you are", "fa": "من به اندازه تو باهوش هستم"}}
+            ]
+            }},
+            {{
+            "word": "kind",
+            "meaning": ["مهربان", "نوع"],
+            "examples": [
+                {{"en": "She is very kind", "fa": "او خیلی مهربان است"}},
+                {{"en": "That was a kind gesture", "fa": "آن یک حرکت مهربانانه بود"}},
+                {{"en": "What kind of book do you like?", "fa": "چه نوع کتابی را دوست داری؟"}}
+            ]
+            }}
+        ],
+        "notes": {{
+            "skipped_words": [],
+            "corrections": [],
+            "message": "Great job! Keep practicing 🚀📚"}}
+        }}
+
+
+        Constraints:
+
+        Must always return valid JSON parsable by Python’s json.loads().
+
+        Example sentences must reflect {user_level} grammar and vocabulary.
+
+        Translations must be natural and accurate in {mother_language}.
+
+        Always return exactly 3 example sentences per word.
+
+        Keep notes.message friendly and motivating with 1–2 emojis.
+
+        User Input:
+
+        words = {words}
+        level = {user_level}
+        Mother Language = {mother_language}
+
+
+        Response:
+        Return only the JSON object, nothing else."""
+
+    def get_ai_response(self, words, user_level="B1", mother_language="Persian"):
+        logger.info(f"Requesting AI to get meaning for word {words}.")
+
+        try:
+            response = self.client.models.generate_content(
+                model="gemini-2.0-flash",
+                contents=self._provide_prompt(words, user_level, mother_language),
+                config={"response_mime_type": "application/json"},
+            ).text
+
+        except Exception as e:
+            logger.error(f"AI didn't give response, Error: {e}")
+            return
+        return response
