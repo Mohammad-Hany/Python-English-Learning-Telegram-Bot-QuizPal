@@ -9,6 +9,9 @@ google-genai = "*"
 apscheduler = "*"
 python-telegram-bot = {extras = ["job-queue"], version = "*"}
 flask = "*"
+cloudscraper = "*"
+beautifulsoup4 = "*"
+playwright = "*"
 
 [dev-packages]
 

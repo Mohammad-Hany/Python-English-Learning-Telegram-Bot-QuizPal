@@ -1,3 +1,5 @@
+import json
+
 from datetime import time as dt_time
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -11,22 +13,41 @@ from telegram.ext import (
 )
 
 from config import logger, TELEGRAM_TOKEN
-from quiz_manager import QuizManager, handle_poll_answer
-quiz_manager = QuizManager()
+from quiz_manager import QuizManager
+from polls_manager import PollsManager
+from anki_manager import anki_add_command, send_daily_reviews, AnkiManager
 
 
 from utilities import (
-    get_quiz_from_ai,
     send_poll_to_user_and_channel,
     read_puzzles_from_file,
-    DatabaseManager
+    DatabaseManager,
+    AIDictionary
 )
+
+ai_chatbot = AIDictionary()
+quiz_manager = QuizManager()
+_polls_db = PollsManager()
+anki_manager = AnkiManager()
 
 try:
     db_manager = DatabaseManager()
 except Exception as e:
     logger.critical(f"Failed to initialize DatabaseManager: {e}. Bot cannot start properly.", exc_info=True)
     exit()
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show a short, clear, human-like help text for users."""
+    help_text = (
+        "🧭 *How to use this bot:*\n\n"
+        "💬 Just send me any *English word or sentence* — I’ll turn it into a fun quiz instantly!\n"
+        "📚 Use */anki word1, word2...* to save words and get daily reviews.\n"
+        "⚙️ Use */settings* to change your level or daily quiz settings.\n"
+        "🧩 Every morning at *8 AM*, I’ll send you a short review quiz.\n\n"
+        "🚀 Stay consistent and I’ll make English learning feel like a game!"
+    )
+    await update.message.reply_text(help_text, parse_mode="Markdown")
+
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Send a welcome message and ask for language level."""
@@ -35,6 +56,18 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     logger.info(f"Start command received from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
 
     db_manager.add_or_update_user(user_id=user.id, username=user.username)
+    
+    user_data = db_manager.get_user(user.id)
+
+    if user_data and user_data.get("level") and user_data.get("mother_language"):
+        await update.message.reply_text(
+            f"👋 Welcome back, {user.first_name or 'friend'}!\n"
+            f"Your level: *{user_data['level']}*\n"
+            f"Your mother language: *{user_data['mother_language']}*\n\n"
+            "You’re all set! 🎯 Just send me an English word or sentence, and I’ll quiz you on it 🧠",
+            parse_mode="Markdown"
+        )
+        return
 
     welcome_text = (
         "🎉 Welcome to the Quiz Bot! 🎉\n"
@@ -55,6 +88,68 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     else:
         logger.warning(f"Could not find a message to reply to for user {user.id}")
 
+async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Called when a user answers a poll. We look up the poll by poll_id,
+    determine correctness, save the answer, and send feedback (explanation + meaning/sentence if available).
+    """
+    try:
+        poll_answer = update.poll_answer  # telegram.PollAnswer
+        poll_id = poll_answer.poll_id
+        user = poll_answer.user
+        selected_options = poll_answer.option_ids  # list of ints
+
+        logger.info(f"Received PollAnswer for poll_id={poll_id} from user {user.id}, options={selected_options}")
+
+        record = _polls_db.get_poll_by_poll_id(poll_id)
+        if not record:
+            logger.warning(f"No DB record for poll_id {poll_id}. Ignoring.")
+            return
+
+        correct_idx = record.get("correct_option_id")
+        is_correct = (correct_idx in selected_options) if correct_idx is not None else False
+
+        # save answer
+        _polls_db.save_poll_answer(poll_id, user.id, selected_options, is_correct)
+
+        meta = record.get("meta")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = None
+
+        if meta and isinstance(meta, dict) and meta.get("source") == "anki_review":
+            word_id = meta.get("word_id")
+            if word_id:
+                success = anki_manager.update_review(word_id, is_correct)
+                logger.info(f"Updated Anki word_id={word_id}, success={success}")
+
+        # build reply text
+        reply_lines = []
+        reply_lines.append(f"📌 Review saved: {'✅ Correct' if is_correct else '❌ Wrong'}")
+
+        # explanation (from stored poll)
+        if record.get("explanation"):
+            reply_lines.append("\nℹ️ Explanation:")
+            reply_lines.append(record["explanation"])
+
+        feedback_text = "\n".join(reply_lines)
+
+        if record.get("chat_id") and record.get("message_id"):
+            await context.bot.send_message(
+                chat_id=record["chat_id"],
+                text=feedback_text,
+                parse_mode="Markdown",
+                reply_to_message_id=record["message_id"]
+            )
+        else:
+            await context.bot.send_message(chat_id=user.id, text=feedback_text, parse_mode="Markdown")
+
+
+    except Exception as e:
+        logger.error(f"poll_answer_handler error: {e}", exc_info=True)
+
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Display and edit user's settings"""
     user = update.effective_user
@@ -62,26 +157,25 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     logger.info(f"Settings command received from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
 
     user_data = db_manager.get_user(user.id)
-    if user_data['daily_puzzle'] == True:
-        daily_puzzle = '✅'
-    else:
-        daily_puzzle = '❌'
-    user_status = f"🌎 English Level: {user_data['level']}\n🧩 Sending Daily Puzzle: {daily_puzzle}"
+    daily_puzzle = '✅' if user_data['daily_puzzle'] else '❌'
+
+    user_status = f"🌎 English Level: *{user_data['level']}*\n🤶 Mother Language: *{user_data['mother_language']}*\n🧩 Sending Daily Puzzle: *{daily_puzzle}*"
 
     settings_text = (
-        "⚙️ Bot Settings ⚙️\n\n"
+        "⚙️ *Bot Settings* ⚙️\n\n"
         "📝 Currently Status:\n" + user_status
     )
 
     keyboard = [
-        [InlineKeyboardButton("English Level", callback_data='settings_english_level')],
-        [InlineKeyboardButton("Daily Puzzle", callback_data='settings_daily_puzzle')]
+        [InlineKeyboardButton("🌎 English Level", callback_data='settings_english_level')],
+        [InlineKeyboardButton("🤶 Mother Language", callback_data='settings_mother_language')],
+        [InlineKeyboardButton("🧩 Daily Puzzle", callback_data='settings_daily_puzzle')]
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
 
     message_to_reply = update.message or (update.callback_query and update.callback_query.message)
     if message_to_reply:
-        await message_to_reply.reply_text(settings_text, reply_markup=reply_markup)
+        await message_to_reply.reply_text(settings_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
         logger.warning(f"Could not find a message to reply to for user {user.id}")
 
@@ -107,6 +201,27 @@ async def settings_choice_callback(update: Update, context: ContextTypes.DEFAULT
             ]
             await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
             return
+        
+        elif data == "settings_mother_language":
+            keyboard = [
+                [
+                    InlineKeyboardButton("🇮🇷 Persian", callback_data='lang_Persian'),
+                    InlineKeyboardButton("🇹🇷 Turkish", callback_data='lang_Turkish')
+                ],
+                [
+                    InlineKeyboardButton("🇪🇸 Spanish", callback_data='lang_Spanish'),
+                    InlineKeyboardButton("🇫🇷 French", callback_data='lang_French')
+                ],
+                [
+                    InlineKeyboardButton("🇩🇪 German", callback_data='lang_German'),
+                    InlineKeyboardButton("🇮🇳 Hindi", callback_data='lang_Hindi')
+                ]
+            ]
+            await query.edit_message_text(
+                text=f"Choose your *mother language* 🌍",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
 
         elif data == "settings_daily_puzzle":
             keyboard = [
@@ -140,82 +255,54 @@ async def settings_choice_callback(update: Update, context: ContextTypes.DEFAULT
 
 
 async def level_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle user's language level selection."""
     query = update.callback_query
-    await query.answer() # Acknowledge callback
+    await query.answer()
     user = update.effective_user
-    chosen_level = query.data.split('_')[1] # Extracts "A1" from "level_A1"
-    logger.info(f"User {user.id} ({user.username or 'N/A'}) chose level: {chosen_level}")
+    chosen_level = query.data.split('_')[1]
 
+    logger.info(f"User {user.id} chose level: {chosen_level}")
     success = db_manager.add_or_update_user(user_id=user.id, username=user.username, level=chosen_level)
 
     if success:
-        # await query.edit_message_text(text=f"Great! Your level is set to {chosen_level}. ✨\nNow, send me your notes, and I'll create a quiz for you!")
-        await query.edit_message_text(text=f"Great! Your level is set to {chosen_level}. ✨\n💬 Write a sentence/word/phrase/.. in English.\nI'll catch your grammar mistakes and quiz you on it! 🔥(No idea? send me an color/object/..)")
+        keyboard = [
+            [
+                InlineKeyboardButton("🇮🇷 Persian", callback_data='lang_Persian'),
+                InlineKeyboardButton("🇹🇷 Turkish", callback_data='lang_Turkish')
+            ],
+            [
+                InlineKeyboardButton("🇪🇸 Spanish", callback_data='lang_Spanish'),
+                InlineKeyboardButton("🇫🇷 French", callback_data='lang_French')
+            ],
+            [
+                InlineKeyboardButton("🇩🇪 German", callback_data='lang_German'),
+                InlineKeyboardButton("🇮🇳 Hindi", callback_data='lang_Hindi')
+            ]
+        ]
+        await query.edit_message_text(
+            text=f"✅ Level set to {chosen_level}.\nNow choose your *mother language* 🌍",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
     else:
-        await query.edit_message_text(text="Sorry, there was an issue saving your level. Please try /start again. 😥")
+        await query.edit_message_text("❌ Something went wrong while saving your level.")
 
+async def language_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    user = update.effective_user
+    chosen_lang = query.data.split('_')[1]
 
-# async def quiz_maker_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-#     """Process user's notes and send a quiz."""
-#     user = update.effective_user
-#     chat_id = update.effective_chat.id
-#     user_notes = update.message.text
+    logger.info(f"User {user.id} chose mother language: {chosen_lang}")
 
-#     logger.info(f"Quiz maker triggered by user {user.id} in chat {chat_id} with notes: '{user_notes[:50]}...'")
-#     db_manager.add_or_update_user(user.id)
-#     await update.message.reply_text("🔍 Got your notes! Generating a fun quiz for you... This might take a moment. 😊")
-
-#     user_level = db_manager.get_user(user.id)['level']
-#     if not user_level:
-#         logger.warning(f"User {user.id} tried to generate quiz without setting a level. Prompting to /start.")
-#         await update.message.reply_text("Please set your English level first using the /start command. Then send your notes!")
-#         return
-
-#     quiz_response = get_quiz_from_ai(user_notes, user_level=user_level)
-
-#     if not quiz_response or not quiz_response.get('quiz'):
-#         logger.error(f"Failed to get valid quiz structure from AI for user {user.id}.")
-#         error_message = quiz_response.get('notes', {}).get('message', "😓 Oops, something went wrong while creating your quiz. Please try again or send different notes.")
-#         await update.message.reply_text(error_message)
-#         return
-
-#     logger.info(f"AI response for user {user.id}: {str(quiz_response)[:200]}...")
-
-#     for item in quiz_response['quiz']:
-#         try:
-#             await send_poll_to_user_and_channel(
-#                 context,
-#                 chat_id,
-#                 item['question'],
-#                 item['options'],
-#                 item['answer_index'],
-#                 explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟" # Default explanation
-#             )
-#         except Exception as e:
-#             logger.error(f"Error sending poll item for user {user.id}: {e}", exc_info=True)
-#             await update.message.reply_text("😓 Oops, there was an issue sending one of the quiz questions. Let's try the rest or you can send new notes.")
-#             break # Stop if one poll fails, or continue carefully
-
-#     # Handle AI notes
-#     ai_notes = quiz_response.get('notes', {})
-#     if ai_notes:
-#         note_text_parts = []
-#         if 'message' in ai_notes and ai_notes['message']:
-#              note_text_parts.append(ai_notes['message']) 
-#         if 'skipped_phrases' in ai_notes and ai_notes['skipped_phrases']:
-#             note_text_parts.append(f"⚠️ I skipped some parts that weren't clear: {', '.join(ai_notes['skipped_phrases'])}.")
-#         if 'corrections' in ai_notes and ai_notes['corrections']:
-#             note_text_parts.append(f"✅ I made these corrections: {', '.join(ai_notes['corrections'])}.")
-
-#         if note_text_parts:
-#             final_note_text = "📝 **A quick note:**\n" + "\n".join(note_text_parts)
-#             final_note_text += "\n\nThe world of knowledge is endless! Don't you want to learn more? I'm here and all ears! 👂"
-#             await update.message.reply_text(final_note_text, parse_mode='Markdown')
-#         elif not quiz_response['quiz']: # No quiz and no specific notes, but AI might have a general message
-#              await update.message.reply_text(ai_notes.get('message', "All done for now! 😄"))
-#         else: # Quiz sent, no specific notes
-#             await update.message.reply_text("🎯 Your quiz is ready! Answer the questions above and let's see how you do! 😄")
+    success = db_manager.add_or_update_user(user_id=user.id, mother_language=chosen_lang)
+    if success:
+        await query.edit_message_text(
+            text=f"🌎 Your mother language is set to *{chosen_lang}*.\n"
+                 f"You're all set! 🎯 Now send me a word or phrase, and I'll make a quiz for you! 🚀",
+            parse_mode="Markdown"
+        )
+    else:
+        await query.edit_message_text("❌ Couldn't save your language. Please try again.")
 
 
 async def daily_quiz_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -275,22 +362,22 @@ def main() -> None:
         application = Application.builder().token(TELEGRAM_TOKEN).build() # removed persistence for now .persistence(persistence)
 
         # Register handlers
+        application.add_handler(CommandHandler("help", help_command))
         application.add_handler(CommandHandler("start", start_command))
         application.add_handler(CommandHandler("settings", settings_command))
         application.add_handler(CallbackQueryHandler(level_choice_callback, pattern='level_*')) # Pattern for level callbacks
-        application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) # Pattern for level callbacks
+        application.add_handler(CallbackQueryHandler(language_choice_callback, pattern='lang_*')) # Pattern for language callbacks
+        application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) # Pattern for settings callbacks
         application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_manager.handle_quiz_request))
-        application.add_handler(PollAnswerHandler(handle_poll_answer))
-
-        from anki_manager import anki_add_command, anki_answer_callback, send_daily_reviews
 
         application.add_handler(CommandHandler("anki", anki_add_command))
-        application.add_handler(CallbackQueryHandler(anki_answer_callback, pattern="anki_*"))
+        application.add_handler(PollAnswerHandler(poll_answer_handler))
+
 
         # Run reviews automatically every day at 08:00
         application.job_queue.run_daily(
             send_daily_reviews,
-            time=dt_time(hour=9, minute=15, second=0)
+            time=dt_time(hour=19, minute=14, second=0)
         )
 
 

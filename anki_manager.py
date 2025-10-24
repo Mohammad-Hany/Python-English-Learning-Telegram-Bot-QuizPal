@@ -1,16 +1,21 @@
 import sqlite3
 import datetime
-import random
-from typing import List, Dict, Any, Optional
+import json
+from typing import List, Dict, Any
 from requests import get
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import logger, DATABASE_NAME
-from utilities import AIChatBot
+from utilities import AIDictionary, DatabaseManager  
+from quiz_manager import QuizManager
 
-ai_chatbot = AIChatBot()
+
+db = DatabaseManager()
+ai_dictionary = AIDictionary()
+quiz_manager = QuizManager()
+
 
 class AnkiManager:
     def __init__(self, db_name: str = DATABASE_NAME):
@@ -90,14 +95,14 @@ class AnkiManager:
         cursor = self.conn.cursor()
         try:
             cursor.execute("""
-                SELECT word, interval_days, repetition
+                SELECT id, word, interval_days, repetition
                 FROM anki_words
-                WHERE user_id=? AND next_review <= ?
+                WHERE user_id=? AND date(next_review) = date(?)
                 ORDER BY next_review ASC
             """, (user_id, now + datetime.timedelta(days=1)))
             rows = cursor.fetchall()
             return [
-                {"id": user_id, "word": r[0], "interval_days": r[1], "repetition": r[2]}
+                {"user_id": user_id, "id": r[0], "word": r[1], "interval_days": r[2], "repetition": r[3]}
                 for r in rows
             ]
         except sqlite3.Error as e:
@@ -149,6 +154,59 @@ class AnkiManager:
 
 
 
+
+def get_word_phonetics(word):
+    """Return stable US/UK pronunciation audio links for a given English word."""
+    url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
+    response = get(url)
+
+    try:
+        data = response.json()[0].get("phonetics", [])
+    except (KeyError, IndexError, json.JSONDecodeError):
+        return {}
+
+    result = {}
+
+    # Loop through phonetics and extract audio URLs
+    for item in data:
+        audio = item.get("audio", "")
+        if not audio:
+            continue
+        if "-us.mp3" in audio:
+            result["us"] = audio
+        elif "-uk.mp3" in audio:
+            result["uk"] = audio
+
+    return result or {}
+
+
+async def send_word_phonetics(update: Update, context: ContextTypes.DEFAULT_TYPE, phonetics: dict, word: str):
+    """
+    Send a message that contains a word and a related video to the user.
+    """
+  
+
+    try:
+        user_id = update.effective_user.id
+        logger.info(f"Sending phonetic voice message to user {user_id}'")
+
+        if not phonetics:
+            await update.message.reply_text(f"❌ No audio found for '{word}'. Try another word.")
+            return
+
+        # Compose message text
+        text_message = f"🎯 *Word:* {word}\n🔉 Here's phonetic to help you remember it better 👇"
+        
+        # Send text and video
+        await context.bot.send_message(chat_id=user_id, text=text_message, parse_mode="Markdown")
+        for key, url in phonetics.items():
+            await context.bot.send_voice(chat_id=user_id, voice=url, caption=f"🔉 {key.upper()} phonetic for *{word}*",parse_mode="Markdown")
+
+    except Exception as e:
+        logger.error(f"Error sending audio for '{word}': {e}", exc_info=True)
+        await update.message.reply_text("❌ Failed to send the audio. Please try again later.")
+
+
 # ------------------ Telegram Handlers ------------------
 anki_db = AnkiManager()
 
@@ -161,33 +219,48 @@ async def anki_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if anki_db.add_words(user_id, words):
-        reply_lines = ["✅ Words added! Here’s what I found:\n"]
-        response = ai_chatbot.get_ai_response(words)
-        import json
+        user_data = db.get_user(user_id)
+        response = ai_dictionary.get_ai_response(
+            words=words, user_level=user_data['level'], mother_language=user_data['mother_language']
+        )
         data = json.loads(response)
+
+        reply_lines = [
+        "✅ *Your new study words are ready!*\n",
+        "Here’s what I’ve found for you — simple, visual, and easy to remember 👇"
+        ]
+
+
         for item in data["results"]:
             word = item["word"]
             meanings = " ,".join(item["meaning"])
-            sentence = [f"🔠{ex["en"]}\n🌐{ex["fa"]}" for ex in item["examples"]]
-            print('FOR', word, meanings, sentence)
+            sentences = [f"🔠{ex["en"]}\n🌐{ex["mother_language"]}" for ex in item["examples"]]
 
-            reply_lines.append(f"🔹 *{word}*\n📖 {meanings}\n💬 {"\n".join(sentence)}\n")
-            print('For2', f"🔹 *{word}*\n📖 {meanings}\n💬 {sentence}\n")
+            reply_lines.append(
+                f"\n🔹 *{word.capitalize()}*\n"
+                f"📖 Meaning: {meanings}\n\n"
+                f"{chr(10).join(sentences)}"
+            )
+            # from test import send_word_with_video
+            # await send_word_with_video(update, context, word)
+            phonetics = get_word_phonetics(word)
+            await send_word_phonetics(update, context, phonetics, word)
+
+        reply_lines.append(
+            "\n⏰ *Tip:* I’ll quiz you on these words automatically every morning at 8 AM. Keep showing up — consistency wins 🚀"
+        )
+
         await update.message.reply_text(
             "\n".join(reply_lines),
             parse_mode="Markdown"
         )
-        await update.message.reply_text("🕗 Reviews will appear automatically every day at 8 AM.")
     else:
-        await update.message.reply_text("❌ Failed to add words, please try again.")
+        await update.message.reply_text(
+            "⚠️ Something went wrong while adding your words. Try again in a few seconds 🙏"
+        )
 
 async def send_daily_reviews(context: ContextTypes.DEFAULT_TYPE):
     """Job: send due reviews every morning."""
-    from utilities import DatabaseManager  # reuse main user DB
-    db = DatabaseManager()
-    from quiz_manager import QuizManager
-    quiz_manager = QuizManager()
-
     due_reviews = []
     for user_id in db.get_all_user_ids():
         due_reviews.extend(anki_db.get_due_reviews(user_id))
@@ -200,36 +273,14 @@ async def send_daily_reviews(context: ContextTypes.DEFAULT_TYPE):
             
             await send_poll_to_user_and_channel(
                 context,
-                user['id'],
+                user['user_id'],
                 item['question'],
                 item['options'],
                 item['answer_index'],
-                explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟" # Default explanation
+                explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟",
+                meta={
+                    "source": "anki_review",
+                    "word": user['word'],
+                    "word_id": user['id'] 
+                }
             )
-
-async def anki_answer_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Callback: process answer from InlineKeyboard."""
-    query = update.callback_query
-    await query.answer()
-    parts = query.data.split("_")  # anki_<id>_<1|0>
-    if len(parts) != 3:
-        return
-
-    wid, success = int(parts[1]), parts[2] == "1"
-    anki_db.update_review(wid, success)
-
-    # --- Fetch the word for meaning & sentence ---
-    cursor = anki_db.conn.cursor()
-    cursor.execute("SELECT word FROM anki_words WHERE id=?", (wid,))
-    row = cursor.fetchone()
-    if row:
-        word = row[0]
-        meaning, sentence = get_meaning_sentence(word)
-        extra_info = f"\n\n🔹 *{word}*\n📖 {meaning}\n💬 {sentence}"
-    else:
-        extra_info = ""
-
-    await query.edit_message_text(
-        f"📌 Review saved: {'✅ Correct' if success else '❌ Forgot'}{extra_info}",
-        parse_mode="Markdown"
-    )

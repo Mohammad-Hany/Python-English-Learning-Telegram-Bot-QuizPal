@@ -1,39 +1,6 @@
 {
     "quiz": [
         {
-            "question_type": "Matching",
-            "question": "Match 'on the fence' to its meaning.",
-            "options": [
-                "Very confident",
-                "Undecided",
-                "Extremely tired",
-                "Fully committed"
-            ],
-            "answer_index": 1
-        },
-        {
-            "question_type": "Contextual usage",
-            "question": "You\u2019re exhausted after work. What do you say?",
-            "options": [
-                "I\u2019m on fire!",
-                "I\u2019m beat!",
-                "I\u2019m in the loop!",
-                "I\u2019m over the top!"
-            ],
-            "answer_index": 1
-        },
-        {
-            "question_type": "Multiple-choice",
-            "question": "What\u2019s 'burn the midnight oil'?",
-            "options": [
-                "Sleep early",
-                "Cook dinner",
-                "Work late",
-                "Study lightly"
-            ],
-            "answer_index": 2
-        },
-        {
             "question_type": "Fill-in-the-blank",
             "question": "Let\u2019s ___ and finish this!",
             "options": [

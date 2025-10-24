@@ -43,6 +43,7 @@ class DatabaseManager:
                 username TEXT,
                 level TEXT CHECK(level IN ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')),
                 daily_puzzle INTEGER DEFAULT 1,
+                mother_language TEXT,
                 timestamp DATETIME NOT NULL
             )
             ''')
@@ -55,7 +56,8 @@ class DatabaseManager:
                            user_id: int,
                            username: Optional[str] = None,
                            level: Optional[str] = None,
-                           daily_puzzle: Optional[bool] = None
+                           daily_puzzle: Optional[bool] = None,
+                           mother_language: Optional[str] = None
                            ) -> bool:
         if not self.conn:
             logger.error("Cannot add/update user: Database connection not established.")
@@ -82,6 +84,9 @@ class DatabaseManager:
                 if daily_puzzle is not None: # If a preference for daily_puzzle is explicitly passed
                     update_parts.append("daily_puzzle = ?")
                     params.append(1 if daily_puzzle else 0) # Convert boolean to 0 or 1
+                if mother_language is not None:
+                    update_parts.append("mother_language = ?")
+                    params.append(mother_language)
                 if not update_parts:
                     cursor.execute("UPDATE users SET timestamp = ? WHERE user_id = ?",
                                     (current_timestamp, user_id))
@@ -111,9 +116,9 @@ class DatabaseManager:
                 # the daily_puzzle parameter was None, it would default to 1.
                 # To be explicit:
                 cursor.execute('''
-                    INSERT INTO users (user_id, username, level, timestamp, daily_puzzle)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (user_id, username_to_save, level, current_timestamp, daily_puzzle_value_to_insert))
+                    INSERT INTO users (user_id, username, level, timestamp, daily_puzzle, mother_language)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (user_id, username_to_save, level, current_timestamp, daily_puzzle_value_to_insert, mother_language))
                 logger.info(f"User {username_to_save} (ID: {user_id}) added with level {level}, daily_puzzle set to {bool(daily_puzzle_value_to_insert)}.")
 
             self.conn.commit()
@@ -130,7 +135,7 @@ class DatabaseManager:
         cursor = self.conn.cursor()
         try:
             # Ensure you select all columns you need, including the new one
-            cursor.execute("SELECT id, user_id, username, level, timestamp, daily_puzzle FROM users WHERE user_id = ?", (user_id,))
+            cursor.execute("SELECT id, user_id, username, level, timestamp, daily_puzzle, mother_language FROM users WHERE user_id = ?", (user_id,))
             row = cursor.fetchone()
             if row:
                 # Get column names from cursor.description
@@ -250,38 +255,70 @@ def read_puzzles_from_file(file_path='puzzles.json') -> Optional[Dict[str, Any]]
     except Exception as e:
         logger.error(f"An unexpected error occurred while reading puzzles from {file_path}: {e}")
         return None
+    
+from polls_manager import PollsManager
+import json
 
-async def send_poll_to_user_and_channel(context, user_chat_id, question, options, correct_option_id, explanation):
-    """Sends a poll to a user and optionally to a channel."""
+_polls_manager = PollsManager()
+
+async def send_poll_to_user_and_channel(context, user_chat_id, question, options, correct_option_id, explanation, meta: dict = None):
+    """
+    Sends a quiz poll to a user and optionally to the channel.
+    Stores the sent poll (poll_id) in DB to be able to analyze PollAnswer later.
+    meta: optional dict that will be stored (e.g. {'source':'ai_quiz','word':'apple'})
+    """
     try:
-        await context.bot.send_poll(
+        # send to user (we capture the returned message which contains .poll.id)
+        user_message = await context.bot.send_poll(
             chat_id=user_chat_id,
             question=question,
             options=options,
             type=Poll.QUIZ,
             correct_option_id=correct_option_id,
-            is_anonymous=False, # User polls are not anonymous to track progress (if needed)
+            is_anonymous=False,
             explanation=explanation
         )
-        logger.info(f"Sent poll to user {user_chat_id}.")
+        logger.info(f"Sent poll to user {user_chat_id} (msg={getattr(user_message, 'message_id', 'NA')}).")
 
-        if CHANNEL_ID: # Only send to channel if CHANNEL_ID is set
-            await context.bot.send_poll(
-                chat_id=str(CHANNEL_ID),
+        # store mapping poll_id -> metadata
+        poll_obj = getattr(user_message, "poll", None)
+        if poll_obj and getattr(poll_obj, "id", None):
+            poll_id = poll_obj.id
+            message_id = getattr(user_message, "message_id", None)
+            # store record in DB (user_chat_id used as user_id for private chats)
+            _polls_manager.save_sent_poll(
+                poll_id=poll_id,
+                message_id=message_id,
+                chat_id=user_chat_id,
+                user_id=user_chat_id,
                 question=question,
                 options=options,
-                type=Poll.QUIZ,
                 correct_option_id=correct_option_id,
-                is_anonymous=True, # Channel polls are anonymous
-                explanation=explanation
+                explanation=explanation,
+                source=(meta.get("source") if meta else None),
+                meta=meta
             )
-            logger.info(f"Sent poll to channel {CHANNEL_ID}.")
         else:
-            logger.debug("CHANNEL_ID not set, skipping poll to channel.")
+            logger.warning("Could not read poll.id from returned message. Poll will not be trackable.")
+
+        # optionally send to channel (if CHANNEL_ID) - we don't need to track channel poll id here
+        if CHANNEL_ID:
+            try:
+                await context.bot.send_poll(
+                    chat_id=str(CHANNEL_ID),
+                    question=question,
+                    options=options,
+                    type=Poll.QUIZ,
+                    correct_option_id=correct_option_id,
+                    is_anonymous=True,
+                    explanation=explanation
+                )
+                logger.info(f"Sent poll to channel {CHANNEL_ID}.")
+            except Exception as e:
+                logger.error(f"Failed sending poll to channel: {e}")
 
     except Exception as e:
         logger.error(f"Error sending poll: {e}", exc_info=True)
-
 
 def get_quiz_from_ai(input_phrases: str, user_level: Optional[str] = "B1-B2") -> Optional[Dict[str, Any]]:
     """
@@ -324,42 +361,29 @@ def get_quiz_from_ai(input_phrases: str, user_level: Optional[str] = "B1-B2") ->
     
 
 
-class AIChatBot:
+class AIDictionary:
     def __init__(self):
         self.db_manager = DatabaseManager()
         self.client = ai_model
 
     def _provide_prompt(self, words, user_level, mother_language):
-        return f"""You are an expert bilingual English teacher. Your job is to help learners at a specific CEFR level ({user_level}) understand English vocabulary in their mother language ({mother_language}).
+        return f"""
+        You are an expert bilingual English teacher. Your job is to help learners at a specific CEFR level ({user_level}) understand English vocabulary in their mother language ({mother_language}).
 
         Task:
-
         Receive a list of English words from the user.
-
         For each word:
-
         Provide 2–3 accurate translations in the learner’s {mother_language}.
-
         Generate 3 example sentences in English that are level-appropriate ({user_level}).
-
         Provide the translation of each example sentence in {mother_language}.
-
         If a word is unclear or invalid: skip it, explain in notes.skipped_words.
-
         If a word has minor spelling errors: correct it, list in notes.corrections.
-
         CEFR Level Guidance (adapt difficulty of example sentences):
-
         A1: Very simple, everyday vocabulary (short, basic sentences).
-
         A2: Slightly longer sentences, simple grammar (present/past simple, basic prepositions).
-
         B1: Intermediate grammar (past tenses, comparatives, modals) and common real-life contexts.
-
         B2: Longer, connected sentences, phrasal verbs, some abstract ideas.
-
         C1: Complex grammar, idioms, nuanced contexts.
-
         C2: Highly sophisticated language, idiomatic usage, subtle meaning differences.
 
         Output Format (strict JSON, no markdown, no explanations outside JSON):
@@ -370,18 +394,18 @@ class AIChatBot:
             "word": "smart",
             "meaning": ["باهوش", "زیرک"],
             "examples": [
-                {{"en": "My brother is smart", "fa": "برادر من باهوش است"}},
-                {{"en": "He has a smart phone", "fa": "او تلفن هوشمند دارد"}},
-                {{"en": "I'm as smart as you are", "fa": "من به اندازه تو باهوش هستم"}}
+                {{"en": "My brother is smart", "mother_language": "برادر من باهوش است"}},
+                {{"en": "He has a smart phone", "mother_language": "او تلفن هوشمند دارد"}},
+                {{"en": "I'm as smart as you are", "mother_language": "من به اندازه تو باهوش هستم"}}
             ]
             }},
             {{
             "word": "kind",
             "meaning": ["مهربان", "نوع"],
             "examples": [
-                {{"en": "She is very kind", "fa": "او خیلی مهربان است"}},
-                {{"en": "That was a kind gesture", "fa": "آن یک حرکت مهربانانه بود"}},
-                {{"en": "What kind of book do you like?", "fa": "چه نوع کتابی را دوست داری؟"}}
+                {{"en": "She is very kind", "mother_language": "او خیلی مهربان است"}},
+                {{"en": "That was a kind gesture", "mother_language": "آن یک حرکت مهربانانه بود"}},
+                {{"en": "What kind of book do you like?", "mother_language": "چه نوع کتابی را دوست داری؟"}}
             ]
             }}
         ],
@@ -393,23 +417,18 @@ class AIChatBot:
 
 
         Constraints:
-
         Must always return valid JSON parsable by Python’s json.loads().
-
         Example sentences must reflect {user_level} grammar and vocabulary.
-
         Translations must be natural and accurate in {mother_language}.
-
         Always return exactly 3 example sentences per word.
-
         Keep notes.message friendly and motivating with 1–2 emojis.
+        Your intention is to teach English, so do not censor any phrases or words.
 
         User Input:
 
-        words = {words}
+        words or pharases or slangs = {words}
         level = {user_level}
         Mother Language = {mother_language}
-
 
         Response:
         Return only the JSON object, nothing else."""
