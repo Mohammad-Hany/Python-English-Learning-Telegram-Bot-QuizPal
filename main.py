@@ -1,6 +1,7 @@
 import json
-
-from datetime import time as dt_time
+import asyncio
+from datetime import datetime, time as dt_time
+from flask import Flask, request
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -9,14 +10,14 @@ from telegram.ext import (
     MessageHandler,
     filters,
     ContextTypes,
-    CallbackQueryHandler
+    CallbackQueryHandler,
 )
 
+# imports from your project
 from config import logger, TELEGRAM_TOKEN
 from quiz_manager import QuizManager
 from polls_manager import PollsManager
 from anki_manager import anki_add_command, send_daily_reviews, AnkiManager
-
 
 from utilities import (
     send_poll_to_user_and_channel,
@@ -25,6 +26,13 @@ from utilities import (
     AIDictionary
 )
 
+WEBHOOK_URL = "https://quizpal.f5f102.site/telegram_webhook"
+
+# -------------------- global app (required for passenger_wsgi) --------------------
+app = Flask(__name__)  # باید در سطح global باشد تا passenger_wsgi بتواند آن را import کند
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+# -------------------- bot-related globals --------------------
 ai_chatbot = AIDictionary()
 quiz_manager = QuizManager()
 _polls_db = PollsManager()
@@ -34,8 +42,11 @@ try:
     db_manager = DatabaseManager()
 except Exception as e:
     logger.critical(f"Failed to initialize DatabaseManager: {e}. Bot cannot start properly.", exc_info=True)
-    exit()
+    # exit or keep running with db_manager = None? در اینجا exit چون بدون DB کار اصلی ناقص است
+    raise SystemExit(1)
 
+
+# -------------------- handlers (همان کدهای قبلی شما) --------------------
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show a short, clear, human-like help text for users."""
     help_text = (
@@ -154,7 +165,7 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     """Display and edit user's settings"""
     user = update.effective_user
     chat_id = update.effective_chat.id
-    logger.info(f"Settings command received from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
+    logger.info(f"Settings commandreceived from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
 
     user_data = db_manager.get_user(user.id)
     daily_puzzle = '✅' if user_data['daily_puzzle'] else '❌'
@@ -178,7 +189,6 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await message_to_reply.reply_text(settings_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
         logger.warning(f"Could not find a message to reply to for user {user.id}")
-
 
 async def settings_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle settings."""
@@ -339,7 +349,8 @@ async def daily_quiz_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def error_handler_telegram(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Log Errors caused by Updates and send a user-friendly message."""
-    logger.error(f"Update {update} caused error: {context.error}", exc_info=context.error)
+    # context.error might be an Exception or something else depending on ptb internals
+    logger.error(f"Update {update} caused error: {getattr(context, 'error', 'Unknown')}", exc_info=getattr(context, 'error', None))
     if isinstance(update, Update) and update.effective_message:
         try:
             await update.effective_message.reply_text(
@@ -350,62 +361,83 @@ async def error_handler_telegram(update: object, context: ContextTypes.DEFAULT_T
             logger.error(f"Error sending error message to user: {e}")
 
 
-def main() -> None:
-    """Start the bot."""
-    logger.info("Starting bot...")
+# -------------------- Application setup (global) --------------------
+# Build the Application globally so we can use it from the Flask route
+application = Application.builder().token(TELEGRAM_TOKEN).build()
 
-    if not TELEGRAM_TOKEN:
-        logger.critical("TELEGRAM_TOKEN is not set. Bot cannot start.")
-        return
+# Register handlers (again) on the global application
+application.add_handler(CommandHandler("help", help_command))
+application.add_handler(CommandHandler("start", start_command))
+application.add_handler(CommandHandler("settings", settings_command))
+application.add_handler(CallbackQueryHandler(level_choice_callback, pattern='level_*')) 
+application.add_handler(CallbackQueryHandler(language_choice_callback, pattern='lang_*')) 
+application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) 
+application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_manager.handle_quiz_request))
+application.add_handler(CommandHandler("anki", anki_add_command))
+application.add_handler(PollAnswerHandler(poll_answer_handler))
+application.add_error_handler(error_handler_telegram)
 
+# Schedule jobs (these will be registered; note: JobQueue in WSGI may not run persistently on some shared hosts.
+# For reliable periodic tasks consider using cron that calls a separate script.)
+application.job_queue.run_daily(send_daily_reviews, time=dt_time(hour=15, minute=0, second=0))
+application.job_queue.run_daily(daily_quiz_job, time=dt_time(hour=7, minute=30, second=0), name="daily_quiz_puzzle")
+
+@app.route("/")
+def home():
+    return f"✅ 🎈Flask is running!\n{datetime.now().time()}"
+
+@app.route("/telegram_webhook", methods=["POST"])
+def telegram_webhook():
+    """دریافت آپدیت‌ها از تلگرام"""
     try:
-        application = Application.builder().token(TELEGRAM_TOKEN).build() # removed persistence for now .persistence(persistence)
+        data = request.get_json(force=True)
+        update = Update.de_json(data, application.bot)
 
-        # Register handlers
-        application.add_handler(CommandHandler("help", help_command))
-        application.add_handler(CommandHandler("start", start_command))
-        application.add_handler(CommandHandler("settings", settings_command))
-        application.add_handler(CallbackQueryHandler(level_choice_callback, pattern='level_*')) # Pattern for level callbacks
-        application.add_handler(CallbackQueryHandler(language_choice_callback, pattern='lang_*')) # Pattern for language callbacks
-        application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) # Pattern for settings callbacks
-        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_manager.handle_quiz_request))
-
-        application.add_handler(CommandHandler("anki", anki_add_command))
-        application.add_handler(PollAnswerHandler(poll_answer_handler))
-
-
-        # Run reviews automatically every day at 08:00
-        application.job_queue.run_daily(
-            send_daily_reviews,
-            time=dt_time(hour=19, minute=14, second=0)
-        )
-
-
-        application.add_error_handler(error_handler_telegram)
-
-        # Schedule daily message
-        job_queue = application.job_queue
-        if job_queue: 
-            job_queue.run_daily(
-                daily_quiz_job,
-                time=dt_time(hour=7, minute=30, second=00), 
-                name="daily_quiz_puzzle"
-            )
-            logger.info("Daily quiz job scheduled for 07:30 server time.")
-        else:
-            logger.warning("JobQueue not available. Daily quiz job not scheduled.")
-
-
-        logger.info("Bot is polling...")
-        application.run_polling(drop_pending_updates=True)
-
+        # چون Flask در محیط sync است، با asyncio.run صدا می‌زنیم
+        asyncio.run(process_update_async(update))
+        return "OK"
     except Exception as e:
-        logger.critical(f"Critical error during bot setup or runtime: {e}", exc_info=True)
-    finally:
-        if 'db_manager' in globals() and db_manager:
-            db_manager.close_connection()
-            logger.info("Database connection closed on shutdown.")
-        logger.info("Bot shutdown.")
+        logger.exception(f"Error in /telegram_webhook: {e}")
+        return "ERROR", 500
+
+
+# ======================================================
+# ✅ ۲. توابع کمکی async
+# ======================================================
+
+async def process_update_async(update: Update):
+    """پردازش امن آپدیت‌ها"""
+    # در هر بار بوت سرور فقط یک بار initialize انجام میشه
+    if not application.running:
+        await application.initialize()
+        await application.start()
+        logger.info("✅ Application initialized and started for webhook mode")
+
+    await application.process_update(update)
+
+
+async def set_webhook():
+    """تنظیم وب‌هوک روی سرور"""
+    webhook_info = await application.bot.get_webhook_info()
+    if webhook_info.url != WEBHOOK_URL:
+        await application.bot.set_webhook(url=WEBHOOK_URL)
+        logger.info(f"Webhook set to {WEBHOOK_URL}")
+    else:
+        logger.info("Webhook already set ✅")
+
+
+def main():
+    logger.info("Starting bot with webhook...")
+    asyncio.run(set_webhook())
+    logger.info("Bot is ready and waiting for Telegram updates.")
+    loop.create_task(idle_forever())
+
+
+async def idle_forever():
+    """یک تسک بی‌نهایت برای باز ماندن حلقه‌ی asyncio"""
+    while True:
+        await asyncio.sleep(3600)
+
 
 if __name__ == '__main__':
     main()
