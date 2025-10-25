@@ -234,7 +234,7 @@ async def anki_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for item in data["results"]:
             word = item["word"]
             meanings = " ,".join(item["meaning"])
-            sentences = [f"🔠{ex["en"]}\n🌐{ex["mother_language"]}" for ex in item["examples"]]
+            sentences = [f"🔠{ex['en']}\n🌐{ex['mother_language']}" for ex in item["examples"]]
 
             reply_lines.append(
                 f"\n🔹 *{word.capitalize()}*\n"
