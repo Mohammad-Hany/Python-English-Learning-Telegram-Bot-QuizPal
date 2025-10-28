@@ -482,14 +482,6 @@ application.add_handler(CommandHandler("anki", anki_add_command))
 application.add_handler(PollAnswerHandler(poll_answer_handler))
 application.add_error_handler(error_handler_telegram)
 
-# Schedule jobs
-try:
-    application.job_queue.run_daily(send_daily_reviews, time=dt_time(hour=15, minute=0, second=0))
-    application.job_queue.run_daily(daily_quiz_job, time=dt_time(hour=7, minute=30, second=0), name="daily_quiz_puzzle")
-    logger.info("✅ Job queues scheduled")
-except Exception as e:
-    logger.warning(f"Job scheduling may not work in shared hosting: {e}")
-
 # -------------------- Flask Routes --------------------
 @app.route("/")
 def home():
