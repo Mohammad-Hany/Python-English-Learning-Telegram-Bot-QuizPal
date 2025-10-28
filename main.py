@@ -17,10 +17,10 @@ from telegram.ext import (
 )
 
 # imports from your project
-from config import logger, TELEGRAM_TOKEN
+from config import logger, TELEGRAM_TOKEN, TELEGRAM_WEBHOOK_URL
 from quiz_manager import QuizManager
 from polls_manager import PollsManager
-from anki_manager import anki_add_command, send_daily_reviews, AnkiManager
+from anki_manager import anki_add_command, AnkiManager
 
 from utilities import (
     send_poll_to_user_and_channel,
@@ -28,8 +28,6 @@ from utilities import (
     DatabaseManager,
     AIDictionary
 )
-
-WEBHOOK_URL = "https://quizpal.f5f102.site/telegram_webhook"
 
 # -------------------- Flask App --------------------
 app = Flask(__name__)
@@ -85,7 +83,7 @@ class ApplicationManager:
                         await application.initialize()
                         await application.start()
                         # Set webhook directly without using updater
-                        await application.bot.set_webhook(WEBHOOK_URL)
+                        await application.bot.set_webhook(TELEGRAM_WEBHOOK_URL)
                         logger.info("✅ Application initialized and webhook set")
                     self._initialized = True
                 except Exception as e:

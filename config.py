@@ -9,6 +9,10 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 if not TELEGRAM_TOKEN:
     raise ValueError("TELEGRAM_TOKEN not found in environment variables or .env file")
 
+TELEGRAM_WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL")
+if not TELEGRAM_WEBHOOK_URL:
+    raise ValueError("TELEGRAM_WEBHOOK_URL not found in environment variables or .env file")
+
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 if not CHANNEL_ID:
     print("Warning: CHANNEL_ID not found in environment variables or .env file. Some features might not work.")
