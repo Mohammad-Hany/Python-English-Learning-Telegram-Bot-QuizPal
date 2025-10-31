@@ -6,6 +6,7 @@ from requests import get
 
 from telegram import Update
 from telegram.ext import ContextTypes
+from telegram.constants import ChatAction
 
 from config import logger, DATABASE_NAME
 from utilities import AIDictionary, DatabaseManager  
@@ -180,43 +181,15 @@ def get_word_phonetics(word):
     return result or {}
 
 
-async def send_word_phonetics(update: Update, context: ContextTypes.DEFAULT_TYPE, phonetics: dict, word: str):
-    """
-    Send a message that contains a word and a related video to the user.
-    """
-  
-
-    try:
-        user_id = update.effective_user.id
-        logger.info(f"Sending phonetic voice message to user {user_id}'")
-
-        if not phonetics:
-            await update.message.reply_text(f"❌ No audio found for '{word}'. Try another word.")
-            return
-
-        # Compose message text
-        text_message = f"🎯 *Word:* {word}\n🔉 Here's phonetic to help you remember it better 👇"
-        
-        # Send text and video
-        await context.bot.send_message(chat_id=user_id, text=text_message, parse_mode="Markdown")
-        for key, url in phonetics.items():
-            await context.bot.send_voice(chat_id=user_id, voice=url, caption=f"🔉 {key.upper()} phonetic for *{word}*",parse_mode="Markdown")
-
-    except Exception as e:
-        logger.error(f"Error sending audio for '{word}': {e}", exc_info=True)
-        await update.message.reply_text("❌ Failed to send the audio. Please try again later.")
-
-
 # ------------------ Telegram Handlers ------------------
 anki_db = AnkiManager()
 
 async def anki_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Command: /anki word1, word2, ... → add words and show meaning + sentence."""
+    """Command: word1, word2, ... → add words and show meaning + sentence."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     user_id = update.effective_user.id
-    words = update.message.text.replace("/anki", "").strip()
-    if not words:
-        await update.message.reply_text("⚠️ Please provide words, e.g.:\n/anki apple, orange")
-        return
+    words = update.message.text.strip()
 
     if anki_db.add_words(user_id, words):
         user_data = db.get_user(user_id)
@@ -225,39 +198,100 @@ async def anki_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         data = json.loads(response)
 
-        reply_lines = [
-        "✅ *Your new study words are ready!*\n",
-        "Here’s what I’ve found for you — simple, visual, and easy to remember 👇"
-        ]
-
-
-        for item in data["results"]:
-            word = item["word"]
-            meanings = " ,".join(item["meaning"])
-            sentences = [f"🔠{ex['en']}\n🌐{ex['mother_language']}" for ex in item["examples"]]
-
-            reply_lines.append(
-                f"\n🔹 *{word.capitalize()}*\n"
-                f"📖 Meaning: {meanings}\n\n"
-                f"{chr(10).join(sentences)}"
-            )
-            # from test import send_word_with_video
-            # await send_word_with_video(update, context, word)
-            phonetics = get_word_phonetics(word)
-            await send_word_phonetics(update, context, phonetics, word)
-
-        reply_lines.append(
-            "\n⏰ *Tip:* I’ll quiz you on these words automatically every morning at 8 AM. Keep showing up — consistency wins 🚀"
-        )
-
+        # Send success message first
         await update.message.reply_text(
-            "\n".join(reply_lines),
+            f"🎯 *{len(data['results'])} New Words Added Successfully!*\n\n"
+            "📚 Here are your words with meanings and examples:",
             parse_mode="Markdown"
         )
+
+        # Send each word with its audio and details
+        for i, item in enumerate(data["results"], 1):
+            word = item["word"]
+            meanings = " • ".join(item["meaning"])
+            
+            # Format examples (take max 2)
+            examples = item["examples"][:3]
+            sentences = "\n".join([f"💬 *Example {j+1}:*\n{ex['en']}\n_{ex['mother_language']}_\n" 
+                                 for j, ex in enumerate(examples)])
+            
+            # Get audio pronunciation
+            phonetics = get_word_phonetics(word)
+            # Send US pronunciation if available
+            if phonetics.get("us"):
+                try:
+                    await context.bot.send_audio(
+                        chat_id=update.effective_chat.id,
+                        audio=phonetics["us"],
+                        title=f"US Pronunciation: {word}",
+                        performer="Dictionary",
+                        caption=f"🔊 US pronunciation of '{word}'"
+                    )
+                except Exception as e:
+                    print(f"Failed to send US audio for {word}: {e}")
+            
+            # Send UK pronunciation if available
+            if phonetics.get("uk"):
+                try:
+                    await context.bot.send_audio(
+                        chat_id=update.effective_chat.id,
+                        audio=phonetics["uk"],
+                        title=f"UK Pronunciation: {word}",
+                        performer="Dictionary",
+                        caption=f"🔊 UK pronunciation of '{word}'"
+                    )
+                except Exception as e:
+                    print(f"Failed to send UK audio for {word}: {e}")
+            
+            # If no audio found, notify user
+            if not phonetics.get("us") and not phonetics.get("uk"):
+                await update.message.reply_text(
+                    f"🔇 *No pronunciation audio found for '{word}'*",
+                    parse_mode="Markdown"
+                )
+            
+            # Send word details
+            word_message = [
+                f"🔹 *{word.capitalize()}*",
+                f"📖 *Meanings:* {meanings}",
+                f"{sentences}"
+            ]
+            
+            await update.message.reply_text(
+                '\n'.join(word_message),
+                parse_mode="Markdown"
+            )
+
+        # Send final summary and tips
+        summary = [
+            "✨ *All words have been added to your deck!*",
+            "",
+            "🔄 *What happens next?*",
+            "• Automatic reviews based on spaced repetition",
+            "• Next quiz: Tomorrow 8:00 AM",
+            "• I'll help you master these words naturally",
+            "",
+            "💡 *Quick Tips:*",
+            "• Listen to each pronunciation multiple times",
+            "• Try using the words in sentences today",
+            "• Practice with /quiz anytime",
+            "",
+            "📊 Track progress: /stats"
+        ]
+        
+        await update.message.reply_text(
+            '\n'.join(summary),
+            parse_mode="Markdown"
+        )
+
     else:
         await update.message.reply_text(
-            "⚠️ Something went wrong while adding your words. Try again in a few seconds 🙏"
+            "❌ *Unable to add words*\n\n"
+            "Please check the format and try again.\n"
+            "💡 Use: word1, word2, word3",
+            parse_mode="Markdown"
         )
+
 
 async def send_daily_reviews(context: ContextTypes.DEFAULT_TYPE):
     """Job: send due reviews every morning."""
@@ -278,6 +312,7 @@ async def send_daily_reviews(context: ContextTypes.DEFAULT_TYPE):
                 item['options'],
                 item['answer_index'],
                 explanation=item['explanation'] if item.get('explanation') else "Great job! Keep practicing to master this topic! 🌟",
+                long_explanation=item['long_explanation'],
                 meta={
                     "source": "anki_review",
                     "word": user['word'],
