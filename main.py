@@ -6,6 +6,7 @@ from datetime import datetime, time as dt_time
 from concurrent.futures import Future
 from flask import Flask, request
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ChatAction
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -126,18 +127,23 @@ application = Application.builder().token(TELEGRAM_TOKEN).build()
 # -------------------- Handler Functions --------------------
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show a short, clear, human-like help text for users."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     help_text = (
         "🧭 *How to use this bot:*\n\n"
         "💬 Just send me any *English word or sentence* — I'll turn it into a fun quiz instantly!\n"
-        "📚 Use */anki word1, word2...* to save words and get daily reviews.\n"
-        "⚙️ Use */settings* to change your level or daily quiz settings.\n"
-        "🧩 Every morning at *8 AM*, I'll send you a short review quiz.\n\n"
+        "📚 Send *words: word1, word2...* to save words and get daily reviews.\n"
+        "📚 Use */quiz word1, word2...* to create quiz from you're word.\n"
+        "⚙️ Use */settings* to change your level, mother language or daily quiz settings.\n"
+        "🧩 Every morning at *8 AM*, I'll send you a short review quiz, and a daily quiz(If you didn't turn it off)\n\n"
         "🚀 Stay consistent and I'll make English learning feel like a game!"
     )
     await update.message.reply_text(help_text, parse_mode="Markdown")
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Send a welcome message and ask for language level."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     user = update.effective_user
     chat_id = update.effective_chat.id
     logger.info(f"Start command received from user {user.id} ({user.username or 'N/A'}) in chat {chat_id}.")
@@ -180,6 +186,8 @@ async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     Called when a user answers a poll. We look up the poll by poll_id,
     determine correctness, save the answer, and send feedback (explanation + meaning/sentence if available).
     """
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         poll_answer = update.poll_answer
         poll_id = poll_answer.poll_id
@@ -223,21 +231,27 @@ async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
         feedback_text = "\n".join(reply_lines)
 
-        if record.get("chat_id") and record.get("message_id"):
+        
+        reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("✍🏻 Give an example", callback_data='premium')]])
+
+        if record.get("message_id"):
             await context.bot.send_message(
-                chat_id=record["chat_id"],
+                chat_id=user.id,
                 text=feedback_text,
                 parse_mode="Markdown",
+                reply_markup=reply_markup,
                 reply_to_message_id=record["message_id"]
             )
         else:
-            await context.bot.send_message(chat_id=user.id, text=feedback_text, parse_mode="Markdown")
+            await context.bot.send_message(chat_id=user.id, text=feedback_text, parse_mode="Markdown", reply_markup=reply_markup)
 
     except Exception as e:
         logger.error(f"poll_answer_handler error: {e}", exc_info=True)
 
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Display user settings with comprehensive error handling"""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         user = update.effective_user
         logger.info(f"Settings command from user {user.id}")
@@ -290,6 +304,8 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def settings_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle settings callback queries."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         if update.callback_query:
             user = update.effective_user
@@ -366,6 +382,8 @@ async def settings_choice_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def level_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle level selection callback."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         query = update.callback_query
         await query.answer()
@@ -402,6 +420,8 @@ async def level_choice_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def language_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle language selection callback."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         query = update.callback_query
         await query.answer()
@@ -421,6 +441,31 @@ async def language_choice_callback(update: Update, context: ContextTypes.DEFAULT
             await query.edit_message_text("❌ Couldn't save your language. Please try again.")
     except Exception as e:
         logger.error(f"Error in language_choice_callback: {e}", exc_info=True)
+
+async def premium_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle premium services."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
+    try:
+        message_to_reply = update.message or (update.callback_query and update.callback_query.message)
+        premium_text = (
+            "🎉 *Whoa! You're Thinking Like a Premium User.*\n\n"
+            "This isn't a limit—it's a preview. Imagine having this power for *every single query.* 🚀\n\n"
+            "*Become a Power User:*\n"
+            "✨ Get the *why* behind the answer\n"
+            "✨ Cut through the noise with precise, in-depth analysis\n"
+            "✨ Turn ideas into reality faster than ever\n\n"
+            "*Let's get you upgraded!* 💌\n"
+            "Send an email to `hany.f1387@gmail.com` saying \"I want Premium!\"\n\n"
+            "🎁 *Your first month? Just $1.*\n"
+            "_Stop imagining. Start building._"
+        )
+        await message_to_reply.reply_text(premium_text, parse_mode="Markdown")
+
+        logger.info(f"User {update.effective_user.id} chose premium service")
+
+    except Exception as e:
+        logger.error(f"Error in premium_callback: {e}", exc_info=True)
 
 async def daily_quiz_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Scheduled job to send a daily quiz puzzle."""
@@ -458,6 +503,8 @@ async def daily_quiz_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def error_handler_telegram(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Log Errors caused by Updates and send a user-friendly message."""
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
     try:
         logger.error(f"Update {update} caused error: {getattr(context, 'error', 'Unknown')}", exc_info=getattr(context, 'error', None))
         if isinstance(update, Update) and update.effective_message:
@@ -469,15 +516,16 @@ async def error_handler_telegram(update: object, context: ContextTypes.DEFAULT_T
         logger.error(f"Error sending error message to user: {e}")
 
 # -------------------- Register Handlers --------------------
+application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, anki_add_command))
 application.add_handler(CommandHandler("help", help_command))
 application.add_handler(CommandHandler("start", start_command))
 application.add_handler(CommandHandler("settings", settings_command))
+application.add_handler(CommandHandler("quiz", quiz_manager.handle_quiz_request))
+application.add_handler(PollAnswerHandler(poll_answer_handler))
 application.add_handler(CallbackQueryHandler(level_choice_callback, pattern='level_*')) 
 application.add_handler(CallbackQueryHandler(language_choice_callback, pattern='lang_*')) 
 application.add_handler(CallbackQueryHandler(settings_choice_callback, pattern='settings_*')) 
-application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_manager.handle_quiz_request))
-application.add_handler(CommandHandler("anki", anki_add_command))
-application.add_handler(PollAnswerHandler(poll_answer_handler))
+application.add_handler(CallbackQueryHandler(premium_callback, pattern='premium')) 
 application.add_error_handler(error_handler_telegram)
 
 # -------------------- Flask Routes --------------------
