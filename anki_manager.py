@@ -100,7 +100,7 @@ class AnkiManager:
                 FROM anki_words
                 WHERE user_id=? AND date(next_review) = date(?)
                 ORDER BY next_review ASC
-            """, (user_id, now + datetime.timedelta(days=1)))
+            """, (user_id, now))
             rows = cursor.fetchall()
             return [
                 {"user_id": user_id, "id": r[0], "word": r[1], "interval_days": r[2], "repetition": r[3]}
