@@ -2,6 +2,6 @@
 logo/*
 __pycache__/*
 *.log
-test.py
+test*.py
 *.db
 *.zip
