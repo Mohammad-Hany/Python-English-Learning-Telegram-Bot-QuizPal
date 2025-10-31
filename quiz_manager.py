@@ -1,9 +1,9 @@
-import logging
 from telegram import Update
 from telegram.ext import ContextTypes
-from utilities import get_quiz_from_ai, send_poll_to_user_and_channel, DatabaseManager
-from config import logger
+from telegram.constants import ChatAction
 
+from config import logger
+from utilities import get_quiz_from_ai, send_poll_to_user_and_channel, DatabaseManager
 
 class QuizManager:
     def __init__(self, db: DatabaseManager = None):
@@ -41,9 +41,15 @@ class QuizManager:
         """
         Telegram message handler: take user's text, generate quiz, send results.
         """
+        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
         user = update.effective_user
         chat_id = update.effective_chat.id
-        input_phrases = update.message.text.strip()
+        input_phrases = update.message.text.replace("/quiz", "").strip()
+
+        if not input_phrases:
+            await update.message.reply_text("⚠️ Please provide words, e.g.:\n/quiz apple, orange,..")
+            return
 
         logger.info(f"Quiz request from user {user.id} ({user.username or 'N/A'}): '{input_phrases[:50]}...'")
 
@@ -76,7 +82,8 @@ class QuizManager:
                     item["question"],
                     item["options"],
                     item["answer_index"],
-                    explanation=item.get("explanation", "Great job! Keep practicing! 🌟")
+                    explanation=item.get("explanation", "Great job! Keep practicing! 🌟"),
+                    long_explanation=item["long_explanation"]
                 )
             except Exception as e:
                 logger.error(f"Error sending poll item for user {user.id}: {e}", exc_info=True)

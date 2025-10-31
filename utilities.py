@@ -261,13 +261,15 @@ import json
 
 _polls_manager = PollsManager()
 
-async def send_poll_to_user_and_channel(context, user_chat_id, question, options, correct_option_id, explanation, meta: dict = None):
+async def send_poll_to_user_and_channel(context, user_chat_id, question, options, correct_option_id, explanation, long_explanation = None, meta: dict = None):
     """
     Sends a quiz poll to a user and optionally to the channel.
     Stores the sent poll (poll_id) in DB to be able to analyze PollAnswer later.
     meta: optional dict that will be stored (e.g. {'source':'ai_quiz','word':'apple'})
     """
     try:
+        if not long_explanation:
+            long_explanation = explanation
         # send to user (we capture the returned message which contains .poll.id)
         user_message = await context.bot.send_poll(
             chat_id=user_chat_id,
@@ -294,7 +296,7 @@ async def send_poll_to_user_and_channel(context, user_chat_id, question, options
                 question=question,
                 options=options,
                 correct_option_id=correct_option_id,
-                explanation=explanation,
+                explanation=long_explanation,
                 source=(meta.get("source") if meta else None),
                 meta=meta
             )
@@ -311,7 +313,7 @@ async def send_poll_to_user_and_channel(context, user_chat_id, question, options
                     type=Poll.QUIZ,
                     correct_option_id=correct_option_id,
                     is_anonymous=True,
-                    explanation=explanation
+                    explanation=long_explanation
                 )
                 logger.info(f"Sent poll to channel {CHANNEL_ID}.")
             except Exception as e:

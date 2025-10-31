@@ -32,6 +32,7 @@ def get_ai_prompt(user_level, input_phrases):
         - Return a JSON object with:
         - `quiz`: Array of objects, each containing:
             - `explanation`: Provide a brief explanation (under 200 characters) that clearly explains why each option is either correct or incorrect in a simple and understandable way. (Don't mention correct option, user know correct option)
+            - `long_explanation`: You MUST analyze ALL answer choices: clearly explain WHY the correct answer is right, and for EACH incorrect option, explain the specific reason it is wrong. Conclude by summarizing the key learning point in one sentence.
             - `question`: Question text (under 100 characters).
             - `options`: Array of exactly 3 or 4 strings (one correct, others plausible distractors).
             - `answer_index`: Integer (0–3 for 4 options; 0–2 for 3 options).
